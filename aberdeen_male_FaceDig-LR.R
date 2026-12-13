@@ -259,57 +259,141 @@ get_cutpoints <- function(x, cutoff = 1)
     upper = mu + (cutoff * s)
   )
 }
+
 # Para asignar las categorías tomando en cuenta los cutpoints
 # y usando leave-one-identity-out
-get_independ_categories <- function(DF_FEATURES, # df with all features
-                                    DESVEST, # standard deviation 
-                                    NOMBRES_RASGOS # features that will be categorized 
-                                    ) {
-  loo_results <- list()
-  for (id in unique(DF_FEATURES$individual)) {
-    # Separar referencia y target
-    reference <- DF_FEATURES %>%
-      filter(individual != id)
+get_independ_categories <- function( DF_FEATURES, # df with all features
+                                     DESVEST, # standard deviation 
+                                     NOMBRES_RASGOS, # features that will be categorized 
+                                     IDS # distribucion y target
+                                     ) {
+  # Separar referencia y target
+  reference <- DF_FEATURES %>%
+    filter(!individual %in% IDS)
+  
+  target <- DF_FEATURES %>%
+    filter(individual %in% IDS)
+  
+  target_cat <- target
+  
+  # Asignar categorías usando una referencia común
+  for (trait in NOMBRES_RASGOS) {
+    # Calcular límites en reference
+    cuts <- get_cutpoints(
+      reference[[trait]],
+      cutoff = DESVEST
+    )
     
-    target <- DF_FEATURES %>%
-      filter(individual == id)
-    # Obtener categorias de target usando la referencia
-    target_cat <- target
+    target_cat[[trait]] <- case_when(
+      is.na(target[[trait]]) ~ NA_character_,
+      target[[trait]] <= cuts$lower ~ "left",
+      target[[trait]] >= cuts$upper ~ "right",
+      TRUE ~ "middle"
+    )
+  }
+  
+  return(target_cat)
+}
+
+# Para obtener las correspondencias una sola vez
+# para una identidad o pares de identidades
+get_pair_matches <- function(DF_FEATURES,
+                             DESVEST,
+                             TRAITS
+                             ) {
+  # Identidades
+  ids <- unique(DF_FEATURES$individual)
+  
+  # Combinaciones intraindividuales
+  intra_ids <- lapply(ids, function(id) id)
+  
+  # Combinaciones interindividuales
+  inter_ids <- combn(ids, 2, simplify = FALSE)
+  
+  # Todas las combinaciones
+  identity_groups <- c(intra_ids, inter_ids)
+  
+  results <- list()
+  
+  for (i in seq_along(identity_groups)) {
     
-    for (trait in NOMBRES_RASGOS) {
-      # Calcular límites en reference
-      cuts <- get_cutpoints(
-        reference[[trait]],
-        cutoff = DESVEST
+    IDS <- identity_groups[[i]]
+    
+    # Categorizar usando una referencia común
+    DF <- get_independ_categories(DF_FEATURES, DESVEST, TRAITS, IDS)
+    
+    if (length(IDS) == 1) {
+      # Pares intraindividuales
+      if (nrow(DF) < 2) next
+      
+      pair_index <- t(
+        combn(seq_len(nrow(DF)), 2)
       )
       
-      # Asignar categoría a target
-      target_cat[[trait]] <- case_when(
-        target[[trait]] <= cuts$lower ~ "left",
-        target[[trait]] >= cuts$upper ~ "right",
-        TRUE ~ "middle"
+      type <- "intra"
+      
+    } else {
+      
+      # Pares interindividuales
+      pair_index <- expand.grid(
+        which(DF$individual == IDS[1]),
+        which(DF$individual == IDS[2])
       )
+      
+      pair_index <- as.matrix(pair_index)
+      
+      type <- "inter"
     }
     
-    # Guardar resultados para cada identidad
-    loo_results[[as.character(id)]] <- target_cat
+    # Información de los pares
+    pairs <- data.frame(
+      name1 = DF$name[pair_index[, 1]],
+      name2 = DF$name[pair_index[, 2]],
+      individual1 = DF$individual[pair_index[, 1]],
+      individual2 = DF$individual[pair_index[, 2]],
+      type = type
+    )
+    
+    # Matriz de categorías
+    trait_matrix <- as.matrix(
+      DF[, TRAITS, drop = FALSE]
+    )
+    
+    # Correspondencias morfológicas
+    matches <- trait_matrix[pair_index[, 1], , drop = FALSE] ==
+      trait_matrix[pair_index[, 2], , drop = FALSE]
+    
+    results[[i]] <- cbind(pairs,as.data.frame(matches) )
   }
-  return(loo_results)
-} 
+  
+  return(bind_rows(results))
+}
 
 
-# Ajustar de manera correspondiente 
+
+# Categorias asignadas con 1 SD #### 
 SD_CUTOFF = 1
 RASGOS = TRAITS_FULL
 
-# Asignar categorías usando leave-one-out 
-features_cat <- get_independ_categories(features, SD_CUTOFF, RASGOS )
-features_cat_df <- bind_rows(features_cat, .id = "omitted_id")
+# Asignar categorías usando leave-one-out correctamente
+pairs_matches <- get_pair_matches(
+  DF_FEATURES = features,
+  DESVEST = SD_CUTOFF,
+  TRAITS = RASGOS
+)
+
+# head(pairs_matches)
+# table(pairs_matches$type)
+
 
 # CALCULO DE LR ####
 ## Función 
 # Para calcular el LR
-run_lr_analysis <- function(DF,TRAITS) {
+run_lr_analysis <- function(DF,
+                            TRAITS,
+                            weighting = "pair"
+                            ) {
+  
   # Comprobar que existen los rasgos
   missing_traits <- setdiff(TRAITS, names(DF))
   
@@ -320,74 +404,115 @@ run_lr_analysis <- function(DF,TRAITS) {
     )
   }
   
-  # Generar todos los pares de fotografías
-  pair_index <- t( combn(seq_len(nrow(DF)), 2)  )
+  # Comprobar el tipo de ponderación
+  if (!weighting %in% c("pair", "identity")) {
+    stop("weighting debe ser 'pair' o 'identity'.")
+  }
   
-  pairs <- data.frame(
-    row1 = pair_index[, 1],
-    row2 = pair_index[, 2],
+  # Matriz de correspondencias
+  matches <- as.matrix( DF[, TRAITS, drop = FALSE] )
+  
+  if (!is.logical(matches) || anyNA(matches)) {
+    stop("Las correspondencias deben ser TRUE o FALSE, sin NA.")
+  }
+  
+  # Número acumulado de similitudes
+  cumulative_matches <- matches * 1
+  
+  if (length(TRAITS) > 1) {
     
-    name1 = DF$name[pair_index[, 1]],
-    name2 = DF$name[pair_index[, 2]],
+    for (k in 2:length(TRAITS)) {
+      cumulative_matches[, k] <- cumulative_matches[, k - 1] + matches[, k]
+      }
+  }
+  
+  colnames(cumulative_matches) <- TRAITS
+  
+  # Identificar pares intra e interindividuales
+  intra_index <- which(DF$type == "intra")
+  inter_index <- which(DF$type == "inter")
+  
+  if (length(intra_index) == 0 ||
+      length(inter_index) == 0) {
+    stop("Se necesitan pares intra e interindividuales.")
+  }
+  
+  
+  # MÉTODO 1: PONDERACIÓN POR PARES (procedimiento original)
+  
+  if (weighting == "pair") {
     
-    individual1 = DF$individual[pair_index[, 1]],
-    individual2 = DF$individual[pair_index[, 2]]
-  )
+    # P_same
+    P_same <- sapply(
+      seq_along(TRAITS),
+      function(k) {
+        numerator <- sum(
+          cumulative_matches[intra_index, k] == k
+        )
+        
+        denominator <- length(intra_index)
+        
+        numerator / denominator
+      }
+    )
+    
+    # P_diff
+    P_diff <- sapply(
+      seq_along(TRAITS),
+      function(k) {
+        
+        numerator <- sum(
+          cumulative_matches[inter_index, k] == k
+        )
+        
+        denominator <- length(inter_index)
+        
+        numerator / denominator
+      }
+    )
+  }
   
-  # clasificar las distribuciones
-  pairs$type <- ifelse(
-    pairs$individual1 == pairs$individual2,
-    "intra","inter")
   
-  # Matriz de categorias
-  trait_matrix <- as.matrix(
-    DF[, TRAITS, drop = FALSE]
-  )
+  # MÉTODO 2: PONDERACIÓN POR IDENTIDAD (análisis de sensibilidad)
   
-  # Comparar las coincidencias por pares
-  # TRUE = similitud, FALSE = disimilitud
-  matches <- trait_matrix[pairs$row1, , drop = FALSE] ==
-    trait_matrix[pairs$row2, , drop = FALSE]
+  if (weighting == "identity") {
+    
+    # Integrar información y similitudes acumuladas
+    pairs_cumulative <- cbind(
+      DF[, c("individual1", "individual2", "type")],
+      as.data.frame(cumulative_matches)
+    )
+    
+    # P_same por identidad
+    pairs_intra <- pairs_cumulative %>% filter(type == "intra")
+    
+    Psame_identity <- pairs_intra %>% group_by(individual1) %>%
+      summarise( across( all_of(TRAITS), ~ mean(.x == match(cur_column(), TRAITS)) ),
+                 .groups = "drop" )
+    
+    # Promediar entre identidades
+    P_same <- colMeans( Psame_identity[, TRAITS, drop = FALSE] )
+    
+    # P_diff por combinación de identidades
+    pairs_inter <- pairs_cumulative %>% filter(type == "inter")
+    
+    Pdiff_identity <- pairs_inter %>% group_by(individual1, individual2) %>%
+      summarise( across(all_of(TRAITS), ~ mean(.x == match(cur_column(), TRAITS)) ),
+                 .groups = "drop" )
+    
+    # Promediar entre combinaciones de identidades
+    P_diff <- colMeans( Pdiff_identity[, TRAITS, drop = FALSE] )
+  }
   
-  # numero acumulado de similitudes, e.g. la columna 3 indica 
-  # cuántas similitudes completas hay entre los primeros 3 rasgos.
-  cumulative_matches <- t(apply(matches, 1, cumsum))
+  # Frecuencias absolutas de correspondencia completa
+  Ns_k <- sapply(seq_along(TRAITS), function(k) {
+    sum(cumulative_matches[intra_index, k] == k)
+  })
   
-  # P_same
-  # Número de pares intraindividuales que coinciden en todos
-  # los primeros k rasgos
-  intra_index <- which(pairs$type == "intra")
-  P_same <- sapply(
-    seq_along(TRAITS),
-    function(k) {
-      numerator <- sum(
-        # ¿El par coincide en los dos primeros k rasgos?
-        cumulative_matches[intra_index, k] == k
-      )
-      # Número total de pares intraindividuales
-      denominator <- length(intra_index)
-      # Psk
-      numerator / denominator
-    }
-  )
-
-  # P_diff 
-  # Número de pares interindividuales que coinciden en todos
-  # los primeros k rasgos
-  inter_index <- which(pairs$type == "inter")
-  P_diff <- sapply(
-    seq_along(TRAITS),
-    function(k) {
-      numerator <- sum(
-        # ¿El par coincide en los dos primeros k rasgos?
-        cumulative_matches[inter_index, k] == k
-      )
-      # Número total de pares intraindividuales
-      denominator <- length(inter_index)
-      # Pdk
-      numerator / denominator
-    }
-  )
+  Nd_k <- sapply(seq_along(TRAITS), function(k) {
+    sum(cumulative_matches[inter_index, k] == k)
+  })
+  
   # LR
   LR <- P_same / P_diff
   
@@ -395,19 +520,24 @@ run_lr_analysis <- function(DF,TRAITS) {
   results <- data.frame(
     traits = TRAITS,
     n_traits = seq_along(TRAITS),
-    P_same = P_same,
-    P_diff = P_diff,
-    LR = LR
+    Ns_k = unname(Ns_k),
+    Nd_k = unname(Nd_k),
+    P_same = unname(P_same),
+    P_diff = unname(P_diff),
+    LR = unname(LR)
   )
   
   return(results)
 }
 
 
+
 # Orden predefinido: ESCENARIO CON INFORMACIÓN COMPLETA ####
 results <- run_lr_analysis(
-  DF = features_cat_df, TRAITS = RASGOS
-  )
+  DF = pairs_matches,
+  TRAITS = TRAITS_FULL,
+  weighting = "pair" # or identity
+)
 
 
 # Gráfica de probabilidades y LR ####
@@ -450,21 +580,30 @@ b <- ggplot(results, aes(x = n_traits, y = LR)) +
            alpha = 0.2, fill = "#0072b2")
 
 
+
+
+
+
 # Orden predefinido: ESCENARIO CON INFORMACIÓN INCOMPLETA ####
 # Gorra
 results_simulation_cap <- run_lr_analysis(
-  DF = features_cat_df,
-  TRAITS = TRAITS_CAP
+  DF = pairs_matches,
+  TRAITS = TRAITS_CAP,
+  weighting = "pair"
 )
+
 # Lentes
 results_simulation_glasses <- run_lr_analysis(
-  DF = features_cat_df,
-  TRAITS = TRAITS_GLASSES
+  DF = pairs_matches,
+  TRAITS = TRAITS_GLASSES,
+  weighting = "pair"
 )
+
 # Mascarilla
 results_simulation_mask <- run_lr_analysis(
-  DF = features_cat_df,
-  TRAITS = TRAITS_MASK
+  DF = pairs_matches,
+  TRAITS = TRAITS_MASK,
+  weighting = "pair"
 )
 
 # Gráfica de probabilidades y LR ####
@@ -601,12 +740,12 @@ FULL_LR <- ((a + b)/(e + f)/(c + d)/(g + h)) + plot_layout(guides = "collect") +
     plot.tag = element_text(size = 25)
   )
 
-
-ggsave("Figure 4.png", FULL_LR, width = 15, height = 25, units = "in", dpi = 300)
+FULL_LR
+ggsave("Figure 4_dic.png", FULL_LR, width = 15, height = 25, units = "in", dpi = 300)
 
 
 # Orden aleatorio: ESCENARIO CON INFORMACIÓN COMPLETA ####
-set.seed(123)
+set.seed(1)
 # Permutaciones
 altorder <- lapply( 1:100,
   function(i) sample(RASGOS, length(RASGOS), replace = FALSE)
@@ -617,7 +756,7 @@ altorder_result <- lapply(
   function(i) {
     
     results <- run_lr_analysis(
-      DF = features_cat_df,
+      DF = pairs_matches,
       TRAITS = altorder[[i]]
     )
     
@@ -674,7 +813,7 @@ a_alt <- ggplot(
 
 # Orden aleatorio: ESCENARIO CON INFORMACIÓN INCOMPLETA ####
 #### cap 
-set.seed(123)
+set.seed(1)
 altorder_cap <- lapply(
   1:100,
   function(i) sample(TRAITS_CAP, length(TRAITS_CAP), replace = FALSE)
@@ -684,7 +823,7 @@ altorder_result_cap <- lapply(
   function(i) {
     
     results <- run_lr_analysis(
-      DF = features_cat_df,
+      DF = pairs_matches,
       TRAITS = altorder_cap[[i]]
     )
     
@@ -707,7 +846,7 @@ altorder_result_cap_df %>% group_by(n_traits) %>%
 
 
 #### glasses 
-set.seed(123)
+set.seed(1)
 altorder_glasses <- lapply(
   1:100,
   function(i) sample(TRAITS_GLASSES, length(TRAITS_GLASSES), replace = FALSE)
@@ -717,7 +856,7 @@ altorder_result_glasses <- lapply(
   function(i) {
     
     results <- run_lr_analysis(
-      DF = features_cat_df,
+      DF = pairs_matches,
       TRAITS = altorder_glasses[[i]]
     )
     
@@ -739,7 +878,7 @@ altorder_result_glasses_df %>% group_by(n_traits) %>%
 
 
 #### mask 
-set.seed(123)
+set.seed(1)
 altorder_mask <- lapply(
   1:100,
   function(i) sample(TRAITS_MASK, length(TRAITS_MASK), replace = FALSE)
@@ -749,7 +888,7 @@ altorder_result_mask <- lapply(
   function(i) {
     
     results <- run_lr_analysis(
-      DF = features_cat_df,
+      DF = pairs_matches,
       TRAITS = altorder_mask[[i]]
     )
     
@@ -863,12 +1002,13 @@ ALTorder <- a_alt + b_alt + c_alt + d_alt +
   theme(
     axis.title = element_text(size = 25))
 
-ggsave("Figure 5.png", ALTorder, width = 25, height = 15, units = "in", dpi = 300)
+ALTorder
+ggsave("Figure 5-dic.png", ALTorder, width = 25, height = 15, units = "in", dpi = 300)
 
 
 # Selección alternativa: ESCENARIO CON INFORMACIÓN INCOMPLETA ####
 #### cap
-set.seed(123)
+set.seed(1)
 sel_cap <- lapply(
   1:100,
   function(i) sample(RASGOS, length(TRAITS_CAP), replace = FALSE)
@@ -878,7 +1018,7 @@ sel_result_cap <- lapply(
   function(i) {
     
     results <- run_lr_analysis(
-      DF = features_cat_df,
+      DF = pairs_matches,
       TRAITS = sel_cap[[i]]
     )
     
@@ -904,7 +1044,7 @@ sel_result_cap_df[sel_result_cap_df$order == 95, ]
 
 
 #### glasses ####
-set.seed(123)
+set.seed(1)
 sel_glasses <- lapply(
   1:100,
   function(i) sample(RASGOS, length(TRAITS_GLASSES), replace = FALSE)
@@ -914,7 +1054,7 @@ sel_result_glasses <- lapply(
   function(i) {
     
     results <- run_lr_analysis(
-      DF = features_cat_df,
+      DF = pairs_matches,
       TRAITS = sel_glasses[[i]]
     )
     
@@ -936,7 +1076,7 @@ sel_result_glasses_df %>% group_by(n_traits) %>%
 
 
 #### mask ####
-set.seed(123)
+set.seed(1)
 sel_mask <- lapply(
   1:100,
   function(i) sample(RASGOS, length(TRAITS_MASK), replace = FALSE)
@@ -946,7 +1086,7 @@ sel_result_mask <- lapply(
   function(i) {
     
     results <- run_lr_analysis(
-      DF = features_cat_df,
+      DF = pairs_matches,
       TRAITS = sel_mask[[i]]
     )
     
@@ -1060,5 +1200,60 @@ ALTselect <- b_sel + c_sel + d_sel +
   plot_layout(design = design, guides = "collect") &
   theme(axis.title = element_text(size = 25))
 
-ggsave("Figure 6.png", ALTselect, width = 20, height = 8, units = "in", dpi = 300)
+ALTselect
+ggsave("Figure 6-dic.png", ALTselect, width = 20, height = 8, units = "in", dpi = 300)
 
+
+
+## CONTEOS ####
+# Escenarios
+SCENARIOS <- list(
+  "Complete information" = TRAITS_FULL,
+  "Glasses" = TRAITS_GLASSES,
+  "Cap" = TRAITS_CAP,
+  "Mask" = TRAITS_MASK
+)
+
+# Resultados y frecuencias por escenario
+results_counts <- bind_rows(
+  lapply(names(SCENARIOS), function(scenario) {
+    
+    run_lr_analysis(
+      DF = pairs_matches,
+      TRAITS = SCENARIOS[[scenario]],
+      weighting = "pair"
+    ) %>%
+      mutate(scenario = scenario)
+    
+  })
+)
+
+# Organizar resultados
+results_counts <- results_counts %>%
+  select(
+    scenario,
+    n_traits,
+    traits,
+    Ns_k,
+    Nd_k,
+    P_same,
+    P_diff,
+    LR
+  )
+
+results_counts
+
+
+# Resultados sobre LR menor que 2
+results_individual <- bind_rows(
+  lapply(RASGOS, function(trait) {
+    
+    run_lr_analysis(
+      DF = pairs_matches,
+      TRAITS = trait
+    )
+  })
+)
+
+results_individual
+results_individual %>% arrange(desc(LR))
