@@ -2,6 +2,7 @@
 # por los autores. La optimización del código contó con asistencia de
 # inteligencia artificial. Los autores verificaron que las funciones
 # fueran congruentes con los fundamentos teóricos y metodológicos del análisis.
+# Este código permite obtener los resultados reportados en el material suplementario
 
 
 library(geomorph)
