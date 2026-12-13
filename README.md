@@ -1,20 +1,35 @@
 # Source Code and Data
-Source code and data to generate analyzes of the article "An empirical Likelihood Ratio framework for interpreting morphological correspondences in forensic facial comparison".
+Source code and data to reproduce the analyses presented in the article “The accumulation of morphological correspondences in forensic facial comparison: an empirical examination using likelihood ratios.”
+
+The repository contains the revised analytical pipeline used to generate the results reported in the manuscript and supplementary material.
 
 # Manuscript
-Morphological comparison of facial features is a recommended approach for assessing correspondence between images in forensic facial identification. However, identifying morphological correspondences alone does not indicate how strongly that evidence supports one identification proposition over another. The Likelihood Ratio (LR) framework offers a means of addressing this issue by comparing the probability of the observed evidence under the proposition that the images originate from the same person with its probability under the proposition that they originate from different people.
+Morphological comparison of facial features is a recommended approach for assessing similarities and differences between images in forensic facial identification. A relevant question in this context is how the relative probability of observing morphological correspondences under same- and different-individual conditions changes as these correspondences accumulate.
 
-Although the use of Likelihood Ratios in forensic facial identification has largely developed in connection with automated facial recognition systems, its application to morphological comparison has received comparatively less attention. This study uses an empirical approach to investigate, across simulated scenarios, how the evidential strength of morphological correspondences changes as the number of observed correspondences increases, and how this pattern is affected by both the amount and the type of facial information available.
+This study empirically examines this question under controlled and reproducible conditions, using likelihood ratios (LRs) to characterize the relative probabilities of cumulative morphological correspondence. The analyses explore how cumulative LR trajectories vary according to the availability of facial information and the selection and ordering of facial traits.
+
+The study does not seek to propose or validate an LR framework for forensic facial comparison, but rather to examine empirical patterns associated with the accumulation of morphological correspondences.
 
 #### Results
 
-Results illustrate how the resulting Likelihood Ratio changes as the **order in which traits are considered** and the **combination of traits included in the analysis** vary.
+The results illustrate how cumulative LR trajectories vary according to the order in which facial traits are considered, the combination of traits included in the analysis, and the availability of facial information.
+
+Despite variation in the magnitude of LR values across the conditions examined, an overall upward tendency was observed as morphological correspondences accumulated.
+
 
 
 ![Trait order](https://github.com/arodifr/morphological_comparison_LR/blob/main/Figure5.png)
-*Effect of trait order on the resulting Likelihood Ratio.*
+*Influence of trait ordering on cumulative LR trajectories.*
 
 
 ![Trait combination](https://github.com/arodifr/morphological_comparison_LR/blob/main/Figure6.png)
-*Effect of trait combination on the resulting Likelihood Ratio.*
+*Influence of trait selection on cumulative LR trajectories.*
 
+
+# Supplementary analyses
+
+Complementary analyses examine the extent to which the observed cumulative patterns depend on the methodological procedures used to establish morphological correspondences. Additional analyses were performed, considering: 
+
+1) alternative category SD thresholds,
+2) variation in categorical assignments
+3) alternative weighting to account for the unequal representation of individuals in the comparison datasets. 
